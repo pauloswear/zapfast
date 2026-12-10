@@ -1854,7 +1854,15 @@ impl App {
             picture_applying: Default::default(),
             picture_origins: Default::default(),
             picture_texture: None,
-            scrolling: fastframe_scroll::Scrolling::default(),
+            scrolling: {
+                // Chrome scrolls about twice as far as GTK on this touchpad
+                // (crmne/zapfast#991). FASTFRAME_TOUCHPAD_SCALE still wins.
+                let mut scrolling = fastframe_scroll::Scrolling::default();
+                if std::env::var_os(fastframe_scroll::TOUCHPAD_SCALE_ENV).is_none() {
+                    scrolling.set_touchpad_scale(2.0);
+                }
+                scrolling
+            },
             scroll_route: ScrollRoute::default(),
             page: Page::Chats,
             dialog: None,
