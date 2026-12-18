@@ -312,8 +312,7 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
-            let base = message.base_message();
-            let sticker = base.sticker_message.as_option()?;
+            let sticker = sticker_of(message.base_message())?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
                 sticker.file_enc_sha256.as_deref(),

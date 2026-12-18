@@ -27,7 +27,7 @@ use whatsapp_rust::prelude::{
 };
 use whatsapp_rust::send::{PinDuration, RevokeType};
 use whatsapp_rust::types::events as wa_events;
-use whatsapp_rust::types::message::{EncMediaType, MessageInfo, MessageSource};
+use whatsapp_rust::types::message::{AddressingMode, EncMediaType, MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore::download::{DownloadWriter, Downloadable};
@@ -71,8 +71,8 @@ mod stickers;
 mod write_batching;
 
 use super::{
-    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn, Unsent, Waker,
-    read_sync::ReadSync,
+    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn,
+    Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -6010,8 +6010,8 @@ impl Worker {
             match protocol.r#type {
                 Some(Type::REVOKE) => {
                     let old = self.archive.message(&chat, &target).ok().flatten();
-                    // A late answer to an edit sent from here must not
-                    // replace what the phone did since.
+                    // A late answer to an edit or a delete for everyone sent
+                    // from here must not replace what the phone did since.
                     self.edits.remove(&(chat.clone(), target.clone()));
                     if self.revoke_here(&chat, &target) {
                         self.emit_message(&chat, &target);
@@ -12840,14 +12840,48 @@ impl Worker {
             ));
             return;
         };
+        let old = self.archive.message(&chat, &id).ok().flatten();
+        // A member's message goes as an admin revoke naming its sender; the
+        // server refuses it unless we administer the group.
+        let admin_sender = match old.as_ref().filter(|old| old.admin_revocable()) {
+            Some(old) => match Self::jid_of(&old.sender) {
+                // The privacy id this worker learned for the member, which
+                // the library may not know (history imports teach only us).
+                Some(sender) => {
+                    let known_lid = self.known_lid(&sender);
+                    Some((sender, known_lid))
+                }
+                None => {
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not delete the message for everyone: {error}",
+                        )
+                        .replace("{error}", "unknown sender"),
+                    ));
+                    return;
+                }
+            },
+            None => None,
+        };
         let (files, restore) = self.start_revoke(&chat, &id);
         let commands = self.commands.clone();
         let locale = self.locale;
         tokio::spawn(async move {
-            let command = match client
-                .revoke_message_raw(jid, id.clone(), RevokeType::Sender)
-                .await
-            {
+            let kind = match admin_sender {
+                Some((sender, known_lid)) => original_participant(&client, &jid, sender, known_lid)
+                    .await
+                    .map(|original_sender| RevokeType::Admin { original_sender }),
+                None => Ok(RevokeType::Sender),
+            };
+            let sent = match kind {
+                Ok(kind) => client
+                    .revoke_message_raw(jid, id.clone(), kind)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            };
+            let command = match sent {
                 Ok(_) => Command::RevokeAccepted { chat, id, files },
                 Err(error) => Command::RevokeFailed {
                     chat,
@@ -12857,7 +12891,7 @@ impl Worker {
                         locale,
                         "Could not delete the message for everyone: {error}",
                     )
-                    .replace("{error}", &error.to_string()),
+                    .replace("{error}", &error),
                 },
             };
             let _ = commands.send(command);
@@ -12928,6 +12962,19 @@ impl Worker {
             self.media_changed(chat, None, Some(&content));
         }
         self.emit(Event::Error(error));
+    }
+
+    /// The privacy id this worker learned for a member it files under their
+    /// phone number, which the library may not know: history imports teach
+    /// only this worker.
+    fn known_lid(&self, sender: &Jid) -> Option<String> {
+        if !sender.is_pn() {
+            return None;
+        }
+        self.lid_to_pn
+            .iter()
+            .find(|(_, pn)| **pn == sender.user)
+            .map(|(lid, _)| lid.clone())
     }
 
     /// Takes the chat's next place for an attachment: the first value resolves
@@ -13336,13 +13383,17 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
+        let sound = self.sticker_sound(&path);
 
         tokio::spawn(async move {
             let outcome = async {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
+                let mut prepared = prepare_sticker(&client, bytes).await?;
+                if let Some(audio) = sound {
+                    with_sticker_sound(&mut prepared, audio);
+                }
                 quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
             }
             .await;
@@ -13367,6 +13418,24 @@ impl Worker {
                 }
             }
         });
+    }
+
+    /// The sound an archived audio sticker with the same picture carries, so
+    /// sending it again from the picker keeps its sound.
+    fn sticker_sound(&self, path: &Path) -> Option<wa::message::AudioMessage> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(std::fs::read(path).ok()?).to_vec();
+        self.archive
+            .sticker_message_raws(STICKER_SOUND_SEARCH)
+            .ok()?
+            .into_iter()
+            .find_map(|raw| {
+                let message = wa::Message::decode_from_slice(&raw).ok()?;
+                let base = message.base_message();
+                let sticker = sticker_of(base)?;
+                (sticker.file_sha256.as_deref() == Some(digest.as_slice()))
+                    .then(|| sticker_audio_of(base).cloned())?
+            })
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -14532,6 +14601,56 @@ impl BaseMessage for wa::Message {
     }
 }
 
+/// A group member as their message's own key names them, for an admin
+/// revoke. The archive files a member under their phone number once it is
+/// known, but a group that addresses its members by privacy id (LID) keyed
+/// the message with that id, and a revoke naming the number matches nothing
+/// on the other devices: WhatsApp accepts it and nobody's copy goes away.
+async fn original_participant(
+    client: &Client,
+    group: &Jid,
+    sender: Jid,
+    known_lid: Option<String>,
+) -> Result<Jid, String> {
+    if !sender.is_pn() {
+        return Ok(sender);
+    }
+    // Without the group's addressing mode the number might name nobody, and
+    // WhatsApp would accept a revoke that deletes nothing: better to say so.
+    let routing = client
+        .groups()
+        .routing_info(group)
+        .await
+        .map_err(|error| format!("could not read the group: {error}"))?;
+    let mut lid = routing
+        .lid_user_for_phone_user(&sender.user)
+        .map(|lid| lid.to_string());
+    if lid.is_none() && routing.addressing_mode == AddressingMode::Lid {
+        lid = client
+            .get_lid_pn_entry(&sender)
+            .await
+            .ok()
+            .flatten()
+            .map(|entry| entry.lid.to_string())
+            .or(known_lid);
+    }
+    Ok(keyed_participant(
+        sender,
+        routing.addressing_mode,
+        lid.as_deref(),
+    ))
+}
+
+/// The participant a group message was keyed with: the member's privacy id
+/// in a group addressed by privacy ids, when it is known, otherwise the id
+/// the archive has.
+fn keyed_participant(sender: Jid, mode: AddressingMode, lid: Option<&str>) -> Jid {
+    match (mode, lid) {
+        (AddressingMode::Lid, Some(lid)) if sender.is_pn() => Jid::lid(lid),
+        _ => sender,
+    }
+}
+
 fn classify(message: &wa::Message) -> Option<Content> {
     let content = classify_base(message.base_message())?;
     // Interactive messages travel in the same wrapper, so only media turns
@@ -15468,6 +15587,28 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         mime: "image/webp".to_owned(),
         file_name: None,
     })
+}
+
+/// How many archived stickers to look through for a picture's sound.
+const STICKER_SOUND_SEARCH: usize = 2000;
+
+/// Turns a prepared sticker into an audio sticker carrying `audio`, the way
+/// WhatsApp wraps them, so the receiver hears it.
+fn with_sticker_sound(prepared: &mut Prepared, audio: wa::message::AudioMessage) {
+    let Some(mut sticker) = prepared.message.sticker_message.take() else {
+        return;
+    };
+    sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+        audio,
+    )));
+    let mut nested = wa::Message::default();
+    nested.sticker_message = MessageField::some(sticker);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(nested);
+    prepared.message.audio_sticker_message = MessageField::some(wrapper);
+    if let Some(content) = classify(&prepared.message) {
+        prepared.content = content;
+    }
 }
 
 fn percent_encode(text: &str) -> String {
@@ -16553,6 +16694,31 @@ fn clear_boundary(read: crate::archive::Result<Vec<Message>>) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_admin_revoke_names_a_member_by_privacy_id_in_a_lid_group() {
+        use super::{AddressingMode, Jid, keyed_participant};
+        let number: Jid = "5511900000000@s.whatsapp.net".parse().unwrap();
+        let lid: Jid = "123456789@lid".parse().unwrap();
+        assert_eq!(
+            keyed_participant(number.clone(), AddressingMode::Lid, Some("123456789")),
+            lid
+        );
+        assert_eq!(
+            keyed_participant(number.clone(), AddressingMode::Pn, Some("123456789")),
+            number,
+            "a group addressed by numbers keyed it by number"
+        );
+        assert_eq!(
+            keyed_participant(number.clone(), AddressingMode::Lid, None),
+            number,
+            "an unknown privacy id leaves the number"
+        );
+        assert_eq!(
+            keyed_participant(lid.clone(), AddressingMode::Lid, Some("987")),
+            lid
+        );
+    }
+
     use super::*;
     use std::io::Cursor;
 
@@ -22766,7 +22932,7 @@ mod receipt_tests {
             description_generation: HashMap::new(),
             group_info_generation: HashMap::new(),
             edits: HashMap::new(),
-            edit_sequence: 0,
+                edit_sequence: 0,
             group_info_queue: std::collections::VecDeque::new(),
             group_info_tries: HashMap::new(),
             group_info_retry: Vec::new(),
@@ -28552,6 +28718,23 @@ mod receipt_tests {
             Content::Revoked
         );
         assert!(worker.archive.message(PEER, "old").unwrap().is_none());
+    }
+
+    #[test]
+    fn an_admin_revoke_can_use_a_privacy_id_only_the_worker_knows() {
+        let (mut worker, _e, _i, _w) = worker();
+        worker.learn_lid("167650256810092", "4917663430455");
+        let number: Jid = "4917663430455@s.whatsapp.net".parse().unwrap();
+        let known = worker.known_lid(&number);
+        assert_eq!(known.as_deref(), Some("167650256810092"));
+        assert_eq!(
+            keyed_participant(number, AddressingMode::Lid, known.as_deref()),
+            "167650256810092@lid".parse::<Jid>().unwrap()
+        );
+        let lid: Jid = "167650256810092@lid".parse().unwrap();
+        assert_eq!(worker.known_lid(&lid), None, "already a privacy id");
+        let stranger: Jid = "4917600000000@s.whatsapp.net".parse().unwrap();
+        assert_eq!(worker.known_lid(&stranger), None);
     }
 }
 
