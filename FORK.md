@@ -14,6 +14,7 @@ junta todas elas sobre o ZapFast 0.22.1 para o build que eu uso no dia a dia
 | `group-admin-revoke` | PR #995 |
 | `fix/audio-sticker-recent-duplicates` | PR #1545 |
 | `fix/audio-sticker-keeps-sound` | PR #1546 |
+| `fix/audio-sticker-favorite-sound` | PR #1556 (sobre o #1546) |
 | `fix/sticker-send-reuses-upload` | PR #1548 |
 | `feat/autoplay-animations` | PR #1550 |
 | `feat/sticker-send-pop` | PR #1552 |
@@ -62,6 +63,21 @@ mesma imagem que tinha som e envia a nova dentro de `audio_sticker_message`
 com o mesmo `AudioMessage`, como o WhatsApp faz.
 
 **Status:** aberto. Testado num chat real: o som toca no celular.
+
+### Figurinha favorita enviada sem som — [#1556](https://github.com/crmne/zapfast/pull/1556)
+
+**Problema:** figurinha com som adicionada às Favoritas saía muda ao ser
+enviada dali.
+
+**Causa:** favoritar copia a imagem para a pasta de favoritas como
+`<sha256>.webp`; o #1546 achava o som pelo caminho do arquivo listado em
+Recentes/Recebidas, que não é o da cópia.
+
+**Correção:** cada favorita é ligada por hash a uma mensagem com a mesma
+imagem (primeiro nas Recentes/Recebidas, depois uma única busca no arquivo,
+guardada em memória), preferindo a que tem som.
+
+**Status:** aberto (empilhado sobre o #1546).
 
 ### Atraso ao enviar figurinha — [#1548](https://github.com/crmne/zapfast/pull/1548)
 
