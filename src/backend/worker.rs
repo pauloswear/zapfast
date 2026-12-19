@@ -1390,6 +1390,7 @@ pub async fn run(
         sticker_fetches: HashSet::new(),
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
+        sticker_raws: HashMap::new(),
         emoji_cache: HashMap::new(),
         favorite_fetches: HashSet::new(),
         sticker_pace: Default::default(),
@@ -2033,6 +2034,9 @@ struct Worker {
     /// Cancel flags of the files being sent.
     /// Content hashes of the stickers last listed in Recent, by file.
     recent_hashes: HashMap<PathBuf, String>,
+    /// The newest message of each sticker the picker lists under Recent and
+    /// Received, by file, so sending one finds its upload and sound at once.
+    sticker_raws: HashMap<PathBuf, Vec<u8>>,
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
@@ -13383,8 +13387,13 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
-        let sound = self.sticker_sound(&path);
-        let uploaded = self.uploaded_sticker(&path);
+        let listed = self.listed_sticker_message(&path);
+        let sound = listed
+            .as_ref()
+            .and_then(|message| self.sticker_sound(message));
+        let uploaded = listed
+            .as_ref()
+            .and_then(|message| self.uploaded_sticker(message));
 
         tokio::spawn(async move {
             let outcome = async {
@@ -13421,52 +13430,41 @@ impl Worker {
         });
     }
 
-    /// The sound an archived audio sticker with the same picture carries, so
-    /// sending it again from the picker keeps its sound.
-    fn sticker_sound(&self, path: &Path) -> Option<wa::message::AudioMessage> {
+    /// The message the picker listed this sticker file from, when its
+    /// picture is still the one on disk.
+    fn listed_sticker_message(&self, path: &Path) -> Option<wa::Message> {
         use sha2::{Digest, Sha256};
+        let message = wa::Message::decode_from_slice(self.sticker_raws.get(path)?).ok()?;
         let digest = Sha256::digest(std::fs::read(path).ok()?).to_vec();
-        self.archive
-            .sticker_message_raws(STICKER_SOUND_SEARCH)
-            .ok()?
-            .into_iter()
-            .find_map(|raw| {
-                let message = wa::Message::decode_from_slice(&raw).ok()?;
-                let base = message.base_message();
-                let sticker = sticker_of(base)?;
-                (sticker.file_sha256.as_deref() == Some(digest.as_slice()))
-                    .then(|| sticker_audio_of(base).cloned())?
-            })
+        let same =
+            sticker_of(message.base_message())?.file_sha256.as_deref() == Some(digest.as_slice());
+        same.then_some(message)
+    }
+
+    /// The sound an audio sticker with this picture carries, so sending it
+    /// again from the picker keeps its sound.
+    fn sticker_sound(&self, message: &wa::Message) -> Option<wa::message::AudioMessage> {
+        sticker_audio_of(message.base_message()).cloned()
     }
 
     /// The CDN references of a sticker with this picture that was sent or
     /// received recently, which WhatsApp still serves: sending it again can
     /// point at them instead of uploading the picture once more, as the phone
     /// does, so the sticker goes out at once.
-    fn uploaded_sticker(&self, path: &Path) -> Option<wa::message::StickerMessage> {
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(std::fs::read(path).ok()?).to_vec();
+    fn uploaded_sticker(&self, message: &wa::Message) -> Option<wa::message::StickerMessage> {
         let oldest = crate::util::now() - STICKER_REUSE_FOR;
-        self.archive
-            .sticker_message_raws(STICKER_REUSE_SEARCH)
-            .ok()?
-            .into_iter()
-            .find_map(|raw| {
-                let message = wa::Message::decode_from_slice(&raw).ok()?;
-                let sticker = sticker_of(message.base_message())?;
-                let reusable = sticker.file_sha256.as_deref() == Some(digest.as_slice())
-                    && sticker.media_key_timestamp.is_some_and(|at| at >= oldest)
-                    && sticker
-                        .media_key
-                        .as_ref()
-                        .is_some_and(|key| !key.is_empty())
-                    && sticker
-                        .direct_path
-                        .as_ref()
-                        .is_some_and(|path| !path.is_empty())
-                    && sticker.file_enc_sha256.is_some();
-                reusable.then(|| sticker.clone())
-            })
+        let sticker = sticker_of(message.base_message())?;
+        let reusable = sticker.media_key_timestamp.is_some_and(|at| at >= oldest)
+            && sticker
+                .media_key
+                .as_ref()
+                .is_some_and(|key| !key.is_empty())
+            && sticker
+                .direct_path
+                .as_ref()
+                .is_some_and(|path| !path.is_empty())
+            && sticker.file_enc_sha256.is_some();
+        reusable.then(|| sticker.clone())
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -15565,8 +15563,6 @@ async fn prepare_document(
 }
 
 /// Uploads a WebP sticker and builds its message without a library builder.
-/// How many archived stickers to look through for an upload to reuse.
-const STICKER_REUSE_SEARCH: usize = 2000;
 /// How old, in seconds, an upload may be to point at it again: well inside
 /// the time WhatsApp keeps media on its servers.
 const STICKER_REUSE_FOR: i64 = 7 * 24 * 60 * 60;
@@ -15646,9 +15642,6 @@ async fn prepare_sticker(
         file_name: None,
     })
 }
-
-/// How many archived stickers to look through for a picture's sound.
-const STICKER_SOUND_SEARCH: usize = 2000;
 
 /// Turns a prepared sticker into an audio sticker carrying `audio`, the way
 /// WhatsApp wraps them, so the receiver hears it.
@@ -23018,6 +23011,7 @@ mod receipt_tests {
             sticker_fetches: HashSet::new(),
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
+            sticker_raws: HashMap::new(),
             emoji_cache: HashMap::new(),
             favorite_fetches: HashSet::new(),
             sticker_pace: Default::default(),
