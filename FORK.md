@@ -16,6 +16,7 @@ junta todas elas sobre o ZapFast 0.22.1 para o build que eu uso no dia a dia
 | `fix/audio-sticker-keeps-sound` | PR #1546 |
 | `fix/sticker-send-reuses-upload` | PR #1548 |
 | `feat/autoplay-animations` | PR #1550 |
+| `feat/sticker-send-pop` | PR #1552 |
 | `pr-*-screenshots` | Só imagens para descrições de PR (não é para merge) |
 
 Os branches de PR saem do `main` do upstream e não dependem uns dos outros.
@@ -74,7 +75,13 @@ a mensagem reaproveita as referências do arquivo que já está no servidor
 (`direct_path`, `media_key` etc.), como o celular faz, e não há upload. Uploads
 mais antigos são refeitos, pois o servidor pode já ter apagado o arquivo.
 
-**Status:** aberto.
+A primeira versão procurava esse upload (e o som, do #1546) varrendo até 2.000
+mensagens do arquivo a cada clique, o que custava uns 0,35 s por busca. Agora
+a busca lê a mensagem que o seletor já carregou para cada figurinha das
+Recentes e Recebidas (mapa `sticker_raws`, preenchido em `emit_stickers`).
+Medido com logs: do clique à figurinha no chat caiu de 0,4–1 s para ~6 ms.
+
+**Status:** aberto. Testado: sai na hora e chega no celular.
 
 ### Animar figurinhas e GIFs sem passar o mouse — [#1550](https://github.com/crmne/zapfast/pull/1550)
 
@@ -93,6 +100,16 @@ seletor de figurinhas não muda.
 tradução pt-BR (PRs ao upstream não podem mexer nos arquivos `.po`).
 
 **Status:** aberto, com screenshots em modo demo na descrição.
+
+### Animação ao enviar figurinha — [#1552](https://github.com/crmne/zapfast/pull/1552)
+
+**Problema:** o clique numa figurinha não tinha nenhum retorno visual próprio.
+
+**Correção:** a figurinha recém-enviada (ainda pendente, com menos de 10 s)
+aparece com 80% do tamanho e cresce até o tamanho normal em 0,18 s. Só o
+desenho cresce; o espaço dela no chat não muda, então nada em volta se mexe.
+
+**Status:** aberto. Testado no build local.
 
 ## PRs anteriores
 
