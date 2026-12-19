@@ -4123,3 +4123,9 @@ msgstr "Enter envia"
 
 #~ msgid "Next pinned message"
 #~ msgstr "Próxima mensagem fixada"
+
+msgid "Play stickers and GIFs automatically"
+msgstr "Reproduzir figurinhas e GIFs automaticamente"
+
+msgid "When off, they move only under the pointer, which saves power."
+msgstr "Desligado, elas só se mexem com o ponteiro em cima, o que economiza energia."
