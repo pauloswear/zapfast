@@ -1445,6 +1445,8 @@ pub async fn run(
         sticker_fetches: HashSet::new(),
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
+        sticker_sounds: HashMap::new(),
+        archived_sounds: None,
         emoji_cache: HashMap::new(),
         favorite_fetches: HashSet::new(),
         sticker_pace: Default::default(),
@@ -2122,6 +2124,13 @@ struct Worker {
     /// Cancel flags of the files being sent.
     /// Content hashes of the stickers last listed in Recent, by file.
     recent_hashes: HashMap<PathBuf, String>,
+    /// The sound of each audio sticker the picker lists under Recent,
+    /// Received or Favorites, by its picture's hash, so sending one from any
+    /// copy of the picture keeps its sound.
+    sticker_sounds: HashMap<String, wa::message::AudioMessage>,
+    /// The sounds of every audio sticker in the archive, read when a favorite
+    /// has none on the shelves, and read again once the archive has changed.
+    archived_sounds: Option<stickers::ArchivedSounds>,
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
@@ -5335,6 +5344,12 @@ impl Worker {
                     .archive
                     .set_locked_at(&chat, locked, update.timestamp.as_millis());
                 self.emit_chat(&chat);
+                // The shelves and the sounds cache follow the lock: a locked
+                // chat's received stickers leave both, an unlocked one's
+                // return. Without a re-listing the sounds harvested before
+                // the lock would keep sending until something else refreshed
+                // the picker.
+                self.emit_stickers();
             }
             E::DeleteChatUpdate(update) => {
                 log::info!("chat removal: received delete update");
@@ -5575,6 +5590,8 @@ impl Worker {
         self.sticker_clicked.clear();
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
+        self.sticker_sounds.clear();
+        self.archived_sounds = None;
         self.stop_bot().await;
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
@@ -10209,6 +10226,9 @@ impl Worker {
             Command::SetLocked(chat, locked) => {
                 let _ = self.archive.set_locked(&chat, locked);
                 self.emit_chat(&chat);
+                // Same as the phone's lock update: the shelves and the
+                // sounds cache follow the lock at once.
+                self.emit_stickers();
                 self.tell_phone(&chat, move |client, jid| async move {
                     if locked {
                         client.chat_actions().lock_chat(&jid).await
@@ -13733,13 +13753,17 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
+        let sound = self.sticker_sound(&path);
 
         tokio::spawn(async move {
             let outcome = async {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
+                let mut prepared = prepare_sticker(&client, bytes).await?;
+                if let Some(audio) = sound {
+                    with_sticker_sound(&mut prepared, audio);
+                }
                 quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
             }
             .await;
@@ -13764,6 +13788,17 @@ impl Worker {
                 }
             }
         });
+    }
+
+    /// The sound of an audio sticker the picker listed with this file's
+    /// picture, so sending it again keeps its sound. The file is matched by
+    /// what it holds, so a copy under another path finds it too.
+    fn sticker_sound(&self, path: &Path) -> Option<wa::message::AudioMessage> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(std::fs::read(path).ok()?);
+        self.sticker_sounds
+            .get(&sticker_hash(Some(digest.as_slice()), None)?)
+            .cloned()
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -14163,9 +14198,11 @@ fn spell_out_content(content: &mut Content, names: &[(String, String)]) {
 
 fn apply_ephemeral_expiration(message: &mut wa::Message, expiration: Option<u32>) -> Option<u32> {
     let expiration = expiration.filter(|expiration| *expiration > 0)?;
-    message
-        .set_ephemeral_expiration(expiration)
-        .then_some(expiration)
+    match wrapped_sticker_body(message) {
+        Some(body) => body.set_ephemeral_expiration(expiration),
+        None => message.set_ephemeral_expiration(expiration),
+    }
+    .then_some(expiration)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -15018,6 +15055,18 @@ fn sticker_of(base: &wa::Message) -> Option<&wa::message::StickerMessage> {
                     .as_option()
             })
     })
+}
+
+/// The body inside an audio or Lottie sticker's wrapper. It carries the
+/// sticker's reply and timer, and whatsapp-rust's setters do not look into it.
+fn wrapped_sticker_body(message: &mut wa::Message) -> Option<&mut wa::Message> {
+    [
+        &mut message.lottie_sticker_message,
+        &mut message.audio_sticker_message,
+    ]
+    .into_iter()
+    .find_map(|wrapper| wrapper.as_option_mut()?.message.as_option_mut())
+    .filter(|body| body.sticker_message.is_set())
 }
 
 /// The sound an audio sticker carries.
@@ -16078,6 +16127,25 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
     })
 }
 
+/// Turns a prepared sticker into an audio sticker carrying `audio`, the way
+/// WhatsApp wraps them, so the receiver hears it.
+fn with_sticker_sound(prepared: &mut Prepared, audio: wa::message::AudioMessage) {
+    let Some(mut sticker) = prepared.message.sticker_message.take() else {
+        return;
+    };
+    sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+        audio,
+    )));
+    let mut nested = wa::Message::default();
+    nested.sticker_message = MessageField::some(sticker);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(nested);
+    prepared.message.audio_sticker_message = MessageField::some(wrapper);
+    if let Some(content) = classify(&prepared.message) {
+        prepared.content = content;
+    }
+}
+
 fn percent_encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
@@ -16363,7 +16431,11 @@ fn attach_quote(
     let Some((context, shown)) = quote else {
         return Ok(None);
     };
-    if !message.set_context_info(context) {
+    let attached = match wrapped_sticker_body(message) {
+        Some(body) => body.set_context_info(context),
+        None => message.set_context_info(context),
+    };
+    if !attached {
         return Err("Could not attach the reply context".to_owned());
     }
     Ok(Some(shown))
@@ -23751,6 +23823,8 @@ mod receipt_tests {
             sticker_fetches: HashSet::new(),
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
+            sticker_sounds: HashMap::new(),
+            archived_sounds: None,
             emoji_cache: HashMap::new(),
             favorite_fetches: HashSet::new(),
             sticker_pace: Default::default(),
@@ -28818,6 +28892,47 @@ mod receipt_tests {
         assert_eq!(context.mentioned_jid, vec![PEER.to_owned()]);
     }
 
+    /// An audio sticker keeps its sticker inside a wrapper. A reply and the
+    /// chat's timer go on that sticker, where WhatsApp reads them, instead of
+    /// failing the send or leaving the sticker in a timed chat.
+    #[test]
+    fn a_resent_audio_sticker_keeps_its_reply_and_the_chats_timer() {
+        let (worker, _, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        let original = wa::Message::text("Original fixture").encode_to_vec();
+        worker
+            .archive
+            .insert_message(&own_message("original", 100), Some(&original))
+            .unwrap();
+        let audio_sticker = || {
+            let mut nested = wa::Message::default();
+            nested.sticker_message = MessageField::some(Default::default());
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(nested);
+            let mut message = wa::Message::default();
+            message.audio_sticker_message = MessageField::some(wrapper);
+            message
+        };
+        let mut message = audio_sticker();
+        let quote = worker.quote(PEER, Some("original")).unwrap();
+        assert_eq!(
+            attach_quote(&mut message, quote).unwrap().unwrap().id,
+            "original"
+        );
+        assert_eq!(
+            apply_ephemeral_expiration(&mut message, Some(86_400)),
+            Some(86_400)
+        );
+        let decoded = wa::Message::decode_from_slice(&message.encode_to_vec()).unwrap();
+        let context = context_of(&decoded).unwrap();
+        assert_eq!(context.stanza_id.as_deref(), Some("original"));
+        assert_eq!(context.expiration, Some(86_400));
+        assert_eq!(worker.quoted_of(&decoded).unwrap().id, "original");
+        let mut untimed = audio_sticker();
+        assert_eq!(apply_ephemeral_expiration(&mut untimed, None), None);
+        assert!(context_of(&untimed).is_none());
+    }
+
     /// A reaction from `sender` in the direct chat with [`PEER`], sent at
     /// `sent_at` milliseconds; an empty emoji removes it.
     fn react_to(worker: &mut Worker, target: &str, sender: &str, emoji: &str, sent_at: i64) {
@@ -32122,6 +32237,38 @@ mod lottie_sticker_tests {
             Content::Sticker { media, animated: true, .. } if media.mime == "application/was"
         ));
         assert!(sticker_of(message.base_message()).is_some());
+    }
+
+    /// A sticker sent again from the picker goes out as an audio sticker
+    /// when the picture came with a sound.
+    #[test]
+    fn a_resent_sticker_carries_its_sound() {
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.mimetype = Some("image/webp".to_owned());
+        let mut message = wa::Message::default();
+        message.sticker_message = MessageField::some(sticker);
+        let mut prepared = Prepared {
+            message,
+            content: Content::Sticker {
+                media: media(Some(&"image/webp".to_owned()), Some(1), None, None),
+                animated: false,
+                audio: None,
+            },
+            thumbnail: None,
+            bytes: vec![0],
+            mime: "image/webp".to_owned(),
+            file_name: None,
+        };
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        with_sticker_sound(&mut prepared, audio);
+        assert!(!prepared.message.sticker_message.is_set());
+        let sound = sticker_audio_of(prepared.message.base_message()).expect("sound");
+        assert_eq!(sound.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+        assert!(matches!(
+            prepared.content,
+            Content::Sticker { audio: Some(_), .. }
+        ));
     }
 
     #[test]
