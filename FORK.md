@@ -1,8 +1,8 @@
 # Fork pauloswear/zapfast
 
 Fork pessoal do [crmne/zapfast](https://github.com/crmne/zapfast). Cada
-correção é enviada como PR isolado ao upstream; o branch `test-0.22.1-fixes`
-junta todas elas sobre o ZapFast 0.22.1 para o build que eu uso no dia a dia
+correção é enviada como PR isolado ao upstream; o branch `test-0.22.2-fixes`
+junta todas elas sobre o ZapFast 0.22.2 para o build que eu uso no dia a dia
 (RPM local no Fedora).
 
 ## Branches
@@ -10,7 +10,7 @@ junta todas elas sobre o ZapFast 0.22.1 para o build que eu uso no dia a dia
 | Branch | Conteúdo |
 |---|---|
 | `main` | Espelho do `crmne/zapfast` `main`, sem commits próprios |
-| `test-0.22.1-fixes` | 0.22.1 + todas as correções abaixo (build local) |
+| `test-0.22.2-fixes` | 0.22.2 + todas as correções abaixo (build local) |
 | `group-admin-revoke` | PR #995 |
 | `fix/audio-sticker-recent-duplicates` | PR #1545 |
 | `fix/audio-sticker-keeps-sound` | PR #1546 |
@@ -35,7 +35,9 @@ por LID — com o número de telefone o WhatsApp aceitava, mas não apagava em
 lugar nenhum. Usa o fluxo de revoke do upstream, que mostra a mensagem como
 apagada na hora e a devolve se o WhatsApp recusar.
 
-**Status:** aberto, sem conflito com o `main`. Testado num grupo real.
+**Status:** aceito no `main` do upstream em 24/12/2026, depois da 0.22.2; sai desta
+lista na próxima versão. Este build já traz também o ajuste do mantenedor
+(8f27230): recusa a exclusão quando o LID do membro é desconhecido.
 
 ### Figurinha com som repetida nas Recentes — [#1545](https://github.com/crmne/zapfast/pull/1545)
 
@@ -49,7 +51,7 @@ identificada pelo próprio caminho de arquivo.
 
 **Correção:** o hash vem de `sticker_of`, que olha dentro desse envelope.
 
-**Status:** aberto.
+**Status:** incluído na 0.22.2.
 
 ### Figurinha enviada sem som — [#1546](https://github.com/crmne/zapfast/pull/1546)
 
@@ -62,7 +64,7 @@ muda para os outros.
 mesma imagem que tinha som e envia a nova dentro de `audio_sticker_message`
 com o mesmo `AudioMessage`, como o WhatsApp faz.
 
-**Status:** aberto. Testado num chat real: o som toca no celular.
+**Status:** fechado; o mantenedor escolheu o #1429. Mantido só neste build.
 
 ### Figurinha favorita enviada sem som — [#1556](https://github.com/crmne/zapfast/pull/1556)
 
@@ -77,7 +79,7 @@ Recentes/Recebidas, que não é o da cópia.
 imagem (primeiro nas Recentes/Recebidas, depois uma única busca no arquivo,
 guardada em memória), preferindo a que tem som.
 
-**Status:** aberto (empilhado sobre o #1546).
+**Status:** fechado; o mantenedor escolheu o #1429. Mantido só neste build.
 
 ### Atraso ao enviar figurinha — [#1548](https://github.com/crmne/zapfast/pull/1548)
 
@@ -97,7 +99,8 @@ a busca lê a mensagem que o seletor já carregou para cada figurinha das
 Recentes e Recebidas (mapa `sticker_raws`, preenchido em `emit_stickers`).
 Medido com logs: do clique à figurinha no chat caiu de 0,4–1 s para ~6 ms.
 
-**Status:** aberto. Testado: sai na hora e chega no celular.
+**Status:** aberto, em conflito com o `main` por causa do #1427. Neste build vale
+também para as Favoritas.
 
 ### Animar figurinhas e GIFs sem passar o mouse — [#1550](https://github.com/crmne/zapfast/pull/1550)
 
@@ -115,7 +118,7 @@ seletor de figurinhas não muda.
 **Diferença no build local:** a opção vem **ligada** por padrão e tem
 tradução pt-BR (PRs ao upstream não podem mexer nos arquivos `.po`).
 
-**Status:** aberto, com screenshots em modo demo na descrição.
+**Status:** recusado (o mantenedor não quer mais opções). Mantido só neste build.
 
 ### Animação ao enviar figurinha — [#1552](https://github.com/crmne/zapfast/pull/1552)
 
@@ -125,7 +128,7 @@ tradução pt-BR (PRs ao upstream não podem mexer nos arquivos `.po`).
 aparece com 80% do tamanho e cresce até o tamanho normal em 0,18 s. Só o
 desenho cresce; o espaço dela no chat não muda, então nada em volta se mexe.
 
-**Status:** aberto. Testado no build local.
+**Status:** recusado (sem animação no upstream). Mantido só neste build.
 
 ## PRs anteriores
 
@@ -144,14 +147,14 @@ máquina ([#991](https://github.com/crmne/zapfast/issues/991)).
 
 ```sh
 cd ~/zapfast-local/zapfast
-git checkout test-0.22.1-fixes
+git checkout test-0.22.2-fixes
 H=$(git rev-parse --short HEAD)
 git archive --prefix=zapfast-fixes/ \
-  -o ~/rpmbuild/SOURCES/zapfast-fixes-0.22.1-$H.tar.gz HEAD
+  -o ~/rpmbuild/SOURCES/zapfast-fixes-0.22.2-$H.tar.gz HEAD
 # Copiar o último spec, subir o Release e apontar o Source0 para o tarball:
-#   ~/rpmbuild/SPECS/zapfast-0.22.1-N-fixes.spec
-rpmbuild -bb ~/rpmbuild/SPECS/zapfast-0.22.1-N-fixes.spec
-sudo dnf install ~/rpmbuild/RPMS/x86_64/zapfast-0.22.1-N.fixes.fc45.x86_64.rpm
+#   ~/rpmbuild/SPECS/zapfast-0.22.2-N-fixes.spec
+rpmbuild -bb ~/rpmbuild/SPECS/zapfast-0.22.2-N-fixes.spec
+sudo dnf install ~/rpmbuild/RPMS/x86_64/zapfast-0.22.2-N.fixes.fc45.x86_64.rpm
 ```
 
 Um release novo do ZapFast pelo repositório oficial substitui este pacote e

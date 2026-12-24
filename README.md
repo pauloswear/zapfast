@@ -1,4 +1,4 @@
-> **Fork pessoal.** Este branch é o ZapFast 0.22.1 com as minhas correções. O que mudou, os PRs enviados ao upstream e como gerar o build estão em [FORK.md](FORK.md).
+> **Fork pessoal.** Este branch é o ZapFast 0.22.2 com as minhas correções. O que mudou, os PRs enviados ao upstream e como gerar o build estão em [FORK.md](FORK.md).
 
 <p align="center">
   <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
