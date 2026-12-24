@@ -13068,6 +13068,15 @@ mod tests {
     /// sent long ago, is drawn at its size.
     #[test]
     fn a_sent_sticker_finishes_its_pop_once_delivered() {
+        // A fixed clock, so the boundary sample is exactly ten seconds old
+        // whenever the test runs: with the wall clock a second rolling over
+        // between here and the check would make it eleven, and even the
+        // inclusive boundary this pins down would pass.
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_770_000_000,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
         let width_at = |time: f64, message: &Message| {

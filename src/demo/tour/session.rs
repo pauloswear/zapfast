@@ -7,6 +7,13 @@ use crate::{
 };
 
 pub fn respond(app: &mut App, ctx: &egui::Context) {
+    // Only an offline demo has no backend answering these commands. A build
+    // carrying the demo feature can still run a live account, and there this
+    // would mark real sends delivered on their deadline alone, without the
+    // server's acknowledgement.
+    if !app.backend.is_offline() {
+        return;
+    }
     // Everything sent a moment ago is answered as WhatsApp would online:
     // the demo's own messages go out pending and are delivered shortly
     // after. The margin over the whole-second timestamps keeps even the
